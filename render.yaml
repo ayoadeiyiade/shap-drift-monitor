@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: shap-drift-monitor
+    runtime: docker
+    plan: free
+    healthCheckPath: /health

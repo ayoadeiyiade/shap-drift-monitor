@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SHAP drift monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#FAFAF8;color:#16181C;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:15px;line-height:1.55}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 28px 64px}
+h1{margin:0 0 6px;font-size:28px;font-weight:600;letter-spacing:-.01em}
+.sub{margin:0 0 28px;color:#4A4F57;max-width:720px}
+.mono{font-family:'IBM Plex Mono',monospace}
+.label{font-family:'IBM Plex Mono',monospace;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#4A4F57;margin:0 0 12px}
+.card{background:#fff;border:1px solid #E2E3DF;border-radius:8px;padding:20px 22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px;margin-bottom:20px}
+.demo{display:none;margin-bottom:20px}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+button{min-height:44px;padding:0 18px;border-radius:6px;border:1px solid #C9CBC6;background:#fff;color:#16181C;font:inherit;font-weight:500;cursor:pointer}
+button:hover{background:#F0F0EC}
+button.primary{background:#16181C;color:#fff;border-color:#16181C}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible{outline:2px solid #1D4ED8;outline-offset:2px}
+.status{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:600;margin-bottom:4px}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;font-family:'IBM Plex Mono',monospace}
+.ok{background:#E6F4EA;color:#1E6B34}
+.bad{background:#FDECEA;color:#A1271B}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:500;color:#4A4F57;font-size:12px;padding:6px 8px;border-bottom:1px solid #E2E3DF}
+td{padding:7px 8px;border-bottom:1px solid #F0F0EC;vertical-align:top}
+td.num{font-family:'IBM Plex Mono',monospace;text-align:right;white-space:nowrap}
+.scroll{overflow-x:auto}
+.scroll table{min-width:640px}
+.muted{color:#4A4F57}
+.feat{display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:14px}
+.feat ol{margin:0;padding-left:20px}
+.feat li.moved{color:#A1271B;font-weight:500}
+svg text{font-family:'IBM Plex Mono',monospace;font-size:11px;fill:#4A4F57}
+.empty{color:#4A4F57;padding:24px 0;text-align:center}
+footer{margin-top:28px;font-size:13px;color:#4A4F57}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>SHAP drift monitor</h1>
+<p class="sub">Watches what a deployed model is leaning on, not just what it predicts. Each batch is explained with SHAP and compared with a trusted baseline. Alarm thresholds are calibrated on held-out reference data, so clean data rarely raises one. No labels needed.</p>
+
+<section class="card demo" id="demo" aria-labelledby="demo-h">
+<h2 class="label" id="demo-h">Try it: send a batch of 50 patients</h2>
+<p class="muted" style="margin:0 0 14px">The demo model is a breast cancer classifier. A recalibration reads every "worst ..." measurement higher, the way a drifting scanner or new lab method would.</p>
+<div class="btns">
+<button class="primary" data-shift="0">Clean batch</button>
+<button data-shift="0.1">Recalibrated +10%</button>
+<button data-shift="0.2">Recalibrated +20%</button>
+<button data-shift="0.3">Recalibrated +30%</button>
+</div>
+</section>
+
+<div class="grid">
+<section class="card" aria-labelledby="latest-h">
+<h2 class="label" id="latest-h">Latest check</h2>
+<div id="latest"><div class="empty">No batches checked yet.</div></div>
+</section>
+<section class="card" aria-labelledby="feat-h">
+<h2 class="label" id="feat-h">What the model leans on</h2>
+<div id="features"><div class="empty">Waiting for a batch.</div></div>
+</section>
+</div>
+
+<section class="card" style="margin-bottom:20px" aria-labelledby="chart-h">
+<h2 class="label" id="chart-h">Attribution shift over time</h2>
+<div id="chart"><div class="empty">The chart fills in as batches arrive.</div></div>
+</section>
+
+<section class="card" aria-labelledby="hist-h">
+<h2 class="label" id="hist-h">History</h2>
+<div class="scroll" id="history"><div class="empty">Nothing yet.</div></div>
+</section>
+
+<footer>API docs at <a href="/docs">/docs</a> · Source on <a href="https://github.com/ayoadeiyiade/shap-drift-monitor">GitHub</a> · Built by <a href="https://ayoadeiyiade.vercel.app">Ayoade Victor Iyiade</a></footer>
+</div>
+
+<script>
+const LABELS = {
+  attribution_shift: ["Attribution shift", "how far importance moved between features"],
+  max_attribution_psi: ["Max attribution PSI", "largest change in one feature's SHAP values"],
+  topk_overlap: ["Top-5 overlap", "share of baseline top features still on top"],
+  rank_correlation: ["Rank correlation", "Kendall's tau of importance rankings"],
+  max_input_psi: ["Max input PSI", "largest change in one raw input (context)"],
+  prediction_psi: ["Prediction PSI", "change in predicted scores (context)"],
+};
+const DOWN = new Set(["topk_overlap", "rank_correlation"]);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = v => Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(3);
+
+function renderLatest(r) {
+  const rows = Object.keys(r.metrics).map(k => {
+    const bad = r.alerts.includes(k);
+    const [name, hint] = LABELS[k] || [k, ""];
+    return `<tr><td>${esc(name)}<div class="muted" style="font-size:12px">${esc(hint)}</div></td>
+      <td class="num">${fmt(r.metrics[k])}</td>
+      <td class="num muted">${DOWN.has(k) ? "&lt; " : "&gt; "}${fmt(r.thresholds[k])}</td>
+      <td>${bad ? '<span class="pill bad">alarm</span>' : '<span class="pill ok">ok</span>'}</td></tr>`;
+  }).join("");
+  document.getElementById("latest").innerHTML = `
+    <div class="status">${r.drifted ? '<span class="pill bad">DRIFT</span>' : '<span class="pill ok">OK</span>'}
+      <span>${r.drifted ? (r.explanation_drift ? "Explanations have drifted" : "Inputs drifted, explanations held") : "No drift"}</span></div>
+    <p class="muted" style="margin:0 0 12px">Batch #${r.id} · ${r.batch_size} rows${r.source ? " · " + esc(r.source) : ""}</p>
+    <table><thead><tr><th>Metric</th><th style="text-align:right">Value</th><th style="text-align:right">Alarm if</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function renderFeatures(r) {
+  const ref = new Set(r.top_features_reference);
+  const cur = r.top_features_current.map(f => `<li class="${ref.has(f) ? "" : "moved"}">${esc(f)}</li>`).join("");
+  const base = r.top_features_reference.map(f => `<li>${esc(f)}</li>`).join("");
+  document.getElementById("features").innerHTML = `<div class="feat">
+    <div><div class="muted" style="margin-bottom:6px">Baseline top 5</div><ol>${base}</ol></div>
+    <div><div class="muted" style="margin-bottom:6px">This batch</div><ol>${cur}</ol></div></div>
+    <p class="muted" style="margin:12px 0 0;font-size:13px">Red means a feature entered the top 5 that the model did not lean on before.</p>`;
+}
+
+function renderChart(items) {
+  if (!items.length) return;
+  const W = 1000, H = 220, P = {l: 48, r: 16, t: 14, b: 28};
+  const vals = items.map(r => r.metrics.attribution_shift);
+  const lims = items.map(r => r.thresholds.attribution_shift);
+  const max = Math.max(0.05, ...vals, ...lims) * 1.15;
+  const x = i => P.l + (items.length === 1 ? (W - P.l - P.r) / 2 : i * (W - P.l - P.r) / (items.length - 1));
+  const y = v => P.t + (1 - v / max) * (H - P.t - P.b);
+  const line = vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const lim = lims.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const ticks = [0, max / 2, max].map(t => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(t)}" y2="${y(t)}" stroke="#EEEEEA"/><text x="${P.l - 8}" y="${y(t) + 4}" text-anchor="end">${t.toFixed(2)}</text>`).join("");
+  const dots = items.map((r, i) => `<circle cx="${x(i)}" cy="${y(vals[i])}" r="5" fill="${r.drifted ? "#C0392B" : "#1D4ED8"}"><title>#${r.id} ${esc(r.source || "")}: ${vals[i].toFixed(3)}</title></circle>`).join("");
+  document.getElementById("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Attribution shift per batch against its alarm threshold">
+    ${ticks}<path d="${lim}" fill="none" stroke="#C9CBC6" stroke-width="2" stroke-dasharray="6 5"/>
+    <path d="${line}" fill="none" stroke="#1D4ED8" stroke-width="2"/>${dots}
+    <text x="${P.l}" y="${H - 6}">oldest</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end">newest</text></svg>
+    <p class="muted" style="margin:6px 0 0;font-size:13px">Solid line: attribution shift per batch. Dashed: its calibrated alarm threshold. Red dots raised an alarm.</p>`;
+}
+
+function renderHistory(items) {
+  if (!items.length) return;
+  const rows = items.slice().reverse().map(r => `<tr><td class="mono">#${r.id}</td><td class="mono muted">${esc(r.checked_at.replace("T", " ").replace("+00:00", ""))}</td>
+    <td>${esc(r.source || "")}</td><td class="num">${r.batch_size}</td>
+    <td>${r.drifted ? '<span class="pill bad">drift</span> ' + esc(r.alerts.join(", ")) : '<span class="pill ok">ok</span>'}</td></tr>`).join("");
+  document.getElementById("history").innerHTML = `<table><thead><tr><th>Batch</th><th>Checked (UTC)</th><th>Source</th><th style="text-align:right">Rows</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function refresh() {
+  const items = await (await fetch("/api/history?limit=60")).json();
+  if (!items.length) return;
+  const last = items[items.length - 1];
+  renderLatest(last); renderFeatures(last); renderChart(items); renderHistory(items);
+}
+
+async function setupDemo() {
+  const res = await fetch("/api/demo/available");
+  if (!res.ok) return;
+  const box = document.getElementById("demo");
+  box.style.display = "block";
+  box.querySelectorAll("button").forEach(b => b.addEventListener("click", async () => {
+    box.querySelectorAll("button").forEach(x => x.disabled = true);
+    try { await fetch(`/api/demo/simulate?shift=${b.dataset.shift}&size=50`, {method: "POST"}); await refresh(); }
+    finally { box.querySelectorAll("button").forEach(x => x.disabled = false); }
+  }));
+}
+
+setupDemo(); refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>
